@@ -23296,7 +23296,7 @@
 </script>
 
 <script>
-(function () {
+(function(){
   var URLS = {
     ch1: "https://drive.usercontent.google.com/download?id=16NHYrVDwAH0u3Bm5O9AwfOOAj1l0MGTn&export=download&confirm=t",
     ch2: "https://drive.usercontent.google.com/download?id=1JlN6cdlFJWe9wgHC71Eof65AupTOol19&export=download&confirm=t",
@@ -23304,86 +23304,70 @@
     ch4: "https://drive.usercontent.google.com/download?id=1MqOPELo3UNFWgCb8MwkHvsXBzGI5cajc&export=download&confirm=t",
     ch5: "https://drive.usercontent.google.com/download?id=1IozF-OSBMMC1PzdmOP33Dnhqo3bBOBYc&export=download&confirm=t"
   };
-  var audios = {};   // chapter -> Audio, created lazily
   var toast=document.createElement('div');
   toast.style.cssText='position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(40,36,32,.92);color:#fff;padding:8px 16px;border-radius:20px;font-size:13px;z-index:99;display:none;max-width:90vw;text-align:center';
   document.body.appendChild(toast);
   var toastTimer=null;
   function showToast(msg,sticky){toast.textContent=msg;toast.style.display='block';clearTimeout(toastTimer);if(!sticky)toastTimer=setTimeout(function(){toast.style.display='none'},3500);}
-  var curEl = null;  // p.ja currently selected
-  var curEnd = 0;
-  function clearPlaying() {
-    document.querySelectorAll('.pair.playing').forEach(function (c) {
-      c.classList.remove('playing');
-    });
+  var curEl=null, curAudio=null, curUrl=null, curTimer=null, abortCtl=null;
+  function stopCurrent(){
+    if(curTimer){clearInterval(curTimer);curTimer=null;}
+    if(curAudio){curAudio.pause();}
+    if(abortCtl){abortCtl.abort();abortCtl=null;}
   }
-  function getAudio(ch) {
-    if (!audios[ch]) {
-      var a = new Audio();
-      a.preload = 'auto'; a.crossOrigin='anonymous';
-      a.addEventListener('error',function(){showToast('音频加载失败：请检查网络，或把本页下载后用浏览器打开',true);});
-      a.addEventListener('waiting',function(){showToast('音频加载中…',true);});
-      a.addEventListener('playing',function(){toast.style.display='none';});
-      a.src = URLS[ch];
-      a.addEventListener('timeupdate', function () {
-        if (curEl && curEl.getAttribute('data-chapter') === ch &&
-            !a.paused && a.currentTime >= curEnd) {
-          a.pause();
-          var card = curEl.closest('.pair');
-          if (card) card.classList.remove('playing');
-        }
-      });
-      audios[ch] = a;
-    }
-    return audios[ch];
-  }
-  document.addEventListener('click', function (e) {
-    var el = e.target.closest('p.ja[data-chapter]');
-    if (!el) return;
-    var card = el.closest('.pair');
-    var ch = el.getAttribute('data-chapter');
-    var start = parseFloat(el.getAttribute('data-start'));
-    var end = parseFloat(el.getAttribute('data-end'));
-    var a = getAudio(ch);
-    if (curEl === el) {
-      // same sentence: toggle; if finished/paused at end, restart from start
-      if (a.paused) {
-        if (a.currentTime >= end - 0.05 || a.currentTime < start - 0.1) {
-          a.currentTime = Math.max(0, start - 0.05);
-        }
-        curEnd = end;
-        a.play();
-        if (card) card.classList.add('playing');
-      } else {
-        a.pause();
-        if (card) card.classList.remove('playing');
-      }
+  function clearPlaying(){document.querySelectorAll('.pair.playing').forEach(function(c){c.classList.remove('playing');});}
+  document.addEventListener('click',function(e){
+    var el=e.target.closest('p.ja[data-chapter]');
+    if(!el)return;
+    var card=el.closest('.pair');
+    var ch=el.getAttribute('data-chapter');
+    var start=parseFloat(el.getAttribute('data-start'));
+    var end=parseFloat(el.getAttribute('data-end'));
+    if(curEl===el && curAudio){
+      if(curAudio.paused){curAudio.play();if(card)card.classList.add('playing');}
+      else{curAudio.pause();if(card)card.classList.remove('playing');}
       return;
     }
-    Object.keys(audios).forEach(function (k) {
-      if (audios[k] !== a && !audios[k].paused) audios[k].pause();
-    });
-    clearPlaying();
-    curEl = el;
-    curEnd = end;
-    var seekAndPlay = function () {
-      a.currentTime = Math.max(0, start - 0.05);
-      var p = a.play();
-      if (p && p.catch) p.catch(function () {
-        if (card) card.classList.remove('playing');
+    stopCurrent(); clearPlaying();
+    curEl=el;
+    if(card)card.classList.add('playing');
+    showToast('音频加载中…',true);
+    var from=Math.max(0,Math.floor((start-0.3)*4000));
+    var to=Math.ceil((end+0.3)*4000);
+    abortCtl=('AbortController' in window)?new AbortController():null;
+    fetch(URLS[ch],{headers:{'Range':'bytes='+from+'-'+to},signal:abortCtl?abortCtl.signal:undefined})
+      .then(function(r){if(!r.ok&&r.status!==206)throw new Error('http '+r.status);return r.blob();})
+      .then(function(blob){
+        if(curEl!==el)return;
+        if(curUrl)URL.revokeObjectURL(curUrl);
+        curUrl=URL.createObjectURL(new Blob([blob],{type:'audio/mpeg'}));
+        curAudio=new Audio(curUrl);
+        var limit=(end-start)+0.35;
+        curAudio.addEventListener('playing',function(){toast.style.display='none';});
+        curTimer=setInterval(function(){
+          if(curAudio && !curAudio.paused && curAudio.currentTime>=limit){
+            curAudio.pause();clearInterval(curTimer);curTimer=null;
+            if(card)card.classList.remove('playing');
+          }
+        },50);
+        return curAudio.play();
+      })
+      .catch(function(err){
+        if(err&&err.name==='AbortError')return;
+        if(curEl!==el)return;
+        curAudio=new Audio(URLS[ch]);
+        curAudio.addEventListener('loadedmetadata',function(){
+          try{curAudio.currentTime=Math.max(0,start-0.05);}catch(_){}
+          curAudio.play().catch(function(){showToast('音频加载失败，请检查网络后重试',true);if(card)card.classList.remove('playing');});
+        });
+        curAudio.addEventListener('error',function(){showToast('音频加载失败，请检查网络后重试',true);if(card)card.classList.remove('playing');});
+        curTimer=setInterval(function(){
+          if(curAudio&&!curAudio.paused&&curAudio.currentTime>=end){
+            curAudio.pause();clearInterval(curTimer);curTimer=null;
+            if(card)card.classList.remove('playing');
+          }
+        },50);
       });
-    };
-    if (a.readyState >= 1) {
-      seekAndPlay();
-    } else {
-      var onMeta = function () {
-        a.removeEventListener('loadedmetadata', onMeta);
-        if (curEl === el) seekAndPlay();
-      };
-      a.addEventListener('loadedmetadata', onMeta);
-      a.load();
-    }
-    if (card) card.classList.add('playing');
   });
 })();
 </script>
